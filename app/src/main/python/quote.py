@@ -4,16 +4,11 @@
 import http.server, socketserver, json, os, sqlite3, time, urllib.parse, html
 
 PORT = 8900
+CURRENT_PORT = PORT
 DB = "/root/workspace/business/quote.db"
-DATA_DIR = None
-
-def db_path():
-    if DATA_DIR:
-        return os.path.join(DATA_DIR, "quote.db")
-    return DB
 
 def db():
-    c = sqlite3.connect(db_path(), timeout=20)
+    c = sqlite3.connect(DB, timeout=20)
     c.execute("""CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)""")
     c.execute("""CREATE TABLE IF NOT EXISTS products(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -748,6 +743,9 @@ def page_form2(msg="", keep=None):
 .pick{display:flex;gap:8px}
 .pick input{flex:1}
 .pick button{flex:0 0 auto;padding:9px 14px;background:#eef5ff;color:#1a73e8;border:1px solid #d6e4ff;border-radius:8px;font-size:13px;font-weight:600}
+.navbtn{display:block;text-align:center;background:#fff;border:1px solid #e3e6ea;border-radius:12px;
+padding:16px 8px;color:#1a73e8;text-decoration:none;font-weight:600;font-size:15px}
+.navbtn:active{background:#eef5ff;border-color:#1a73e8}
 .ubtn{padding:9px 12px!important;background:#f2f4f7!important;color:#444!important;border:1px solid #e3e6ea!important}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;z-index:200;align-items:flex-end;justify-content:center}
 .modal.on{display:flex}
@@ -769,7 +767,7 @@ def page_form2(msg="", keep=None):
 
     return f"""<!DOCTYPE html><html><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'><title>新建报价单</title>
-<style>{CSS}{extra_css}</style></head><body><div class='wrap'>{BACK_HTML}
+<style>{CSS}{extra_css}</style></head><body><div class='wrap'>
 <h1>新建报价单</h1>
 <div id='msg'></div>
 {f"<div class='card' style='color:#c5221f'>{msg}</div>" if msg else ""}
@@ -794,11 +792,11 @@ def page_form2(msg="", keep=None):
 <button type='submit' onclick='return checkForm()'>生成报价单</button>
 </form>
 
-<div class='card' style='display:flex;justify-content:space-around'>
-<a href='/list' style='color:#1a73e8;text-decoration:none'>历史报价</a>
-<a href='/customers' style='color:#1a73e8;text-decoration:none'>客户</a>
-<a href='/products' style='color:#1a73e8;text-decoration:none'>价目表</a>
-<a href='/settings' style='color:#1a73e8;text-decoration:none'>设置</a>
+<div style='display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px'>
+<a href='/list' class='navbtn'>历史报价</a>
+<a href='/customers' class='navbtn'>客户</a>
+<a href='/products' class='navbtn'>价目表</a>
+<a href='/settings' class='navbtn'>设置</a>
 </div></div>
 
 <div class='modal' id='m1' onclick="if(event.target.id==='m1')close1()">
@@ -994,6 +992,32 @@ def page_form(msg=""):
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
+    def _log_err(self, where):
+        import traceback
+        try:
+            path = os.path.join(DATA_DIR or "/tmp", "error.log")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + where + "\n")
+                f.write(traceback.format_exc() + "\n")
+        except Exception:
+            pass
+
+    def do_GET(self):
+        try:
+            return self._do_get()
+        except Exception:
+            self._log_err("GET " + self.path)
+            try: self.send("出错了，已记录日志", 500)
+            except Exception: pass
+
+    def do_POST(self):
+        try:
+            return self._do_post()
+        except Exception:
+            self._log_err("POST " + self.path)
+            try: self.send("出错了，已记录日志", 500)
+            except Exception: pass
+
     def send(self, s, code=200):
         b = s.encode()
         self.send_response(code)
@@ -1137,8 +1161,6 @@ class H(http.server.BaseHTTPRequestHandler):
         no, customer, contact, phone, items, tax, note, created = r
         items = json.loads(items)
         FONT = "/system/fonts/NotoSansCJK-Regular.ttc"
-        if not os.path.exists(FONT):
-            FONT = "/system/fonts/NotoSansCJK-Regular.ttc"
         W, PAD = 750, 40
         def font(sz, idx=0):
             # 本机 Noto CJK 用 RAQM 会崩，强制 BASIC 布局
@@ -1216,7 +1238,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers(); self.wfile.write(data)
 
-    def do_GET(self):
+    def _do_get(self):
         u = urllib.parse.urlparse(self.path); p = u.path
         if p == "/":
             return self.send(page_form2())
@@ -1342,7 +1364,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(page_quote(q, qid=qid, tpl=tpl))
         self.send("not found", 404)
 
-    def do_POST(self):
+    def _do_post(self):
         u = urllib.parse.urlparse(self.path)
         if u.path.startswith("/order/express/"):
             try: oid = int(u.path.split("/")[-1])
@@ -1459,23 +1481,6 @@ class H(http.server.BaseHTTPRequestHandler):
         except Exception: pass
         qid = cur.lastrowid; c.close()
         self.send_response(302); self.send_header("Location", f"/q/{qid}"); self.end_headers()
-
-def start_server(data_dir=None):
-    """Android APK 入口：后台线程启动 HTTP 服务"""
-    global DATA_DIR
-    if data_dir:
-        DATA_DIR = data_dir
-        os.makedirs(DATA_DIR, exist_ok=True)
-    db();  # 建表
-    import threading
-    t = threading.Thread(target=_serve, daemon=True)
-    t.start()
-    return t
-
-def _serve():
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer(("127.0.0.1", PORT), H) as s:
-        s.serve_forever()
 
 if __name__ == "__main__":
     socketserver.TCPServer.allow_reuse_address = True
